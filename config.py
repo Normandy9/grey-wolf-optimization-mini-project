@@ -21,7 +21,7 @@ class Config:
     max_iter: int = 6
     proxy_epochs: int = 4
     final_epochs: int = 25
-    final_seeds: int = 2
+    final_seeds: int = 5
     base_channels: int = 48
     num_blocks: int = 6
     edge_gain: float = 1.0
