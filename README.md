@@ -4,6 +4,14 @@ A PyTorch super-resolution mini project for 2× image reconstruction. It combine
 
 [View the W&B project workspace](https://forge.coreweave.com/wandb/dhananjay_formal/gwo-super-resolution/workspace?nw=nwuserdhananjaysharma202006)
 
+## Project story
+
+The idea began with a simple question: could the Grey Wolf Optimizer help tune a super-resolution model? The first design choice was deciding what GWO should optimize. Searching millions of CNN weights directly would make every candidate evaluation too expensive. Instead, GWO became an outer-loop tuner for three training settings—learning rate, edge-loss weight, and total-variation weight—while AdamW learned the network weights in the usual way.
+
+That approach still required many short training runs, so the project focused on keeping image work on the GPU. A patch bank is uploaded once, and custom CUDA kernels handle Gaussian blur/downsampling and gradient magnitude. The kernels are checked against PyTorch references and benchmarked rather than assumed to be faster. A bicubic-residual CNN then learns the difference between the degraded input and its high-resolution target.
+
+The final experiment compares the baseline and GWO-tuned model on the same source-image split and degradation pipeline. The result is a small, measurable gain—not a claim that GWO replaces gradient descent or that the model is state of the art. The project brings together metaheuristic search, super-resolution, CUDA programming, and careful measurement in a Kaggle-sized experiment.
+
 ## Results
 
 Full run on a Tesla T4 using DIV2K images: 4,096 patches from 293 source images. The pipeline split patches by source image into 3,270 training, 406 validation, and 420 test patches. Test metrics use the Y channel with a 2-pixel border shave.
