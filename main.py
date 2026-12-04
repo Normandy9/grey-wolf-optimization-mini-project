@@ -14,20 +14,22 @@ import torch
 from config import Config
 from cuda_kernels import benchmark, load_ops
 from dataset import load_patch_bank
-from gwo import GWO
+from gwo import GWO, random_search
 from model import psnr
 from train_eval import evaluate, train_one
 
 
-def save_plots(history, evaluations, models, bank, split, cfg, degrade, out):
+def save_plots(history, evaluations, random_evaluations, models, bank, split, cfg, degrade, out):
     fig, ax = plt.subplots(1, 2, figsize=(12, 4))
     its = [h['iteration'] for h in history]
     for key in ('alpha_psnr', 'beta_psnr', 'delta_psnr', 'pack_mean_psnr'):
         ax[0].plot(its, [h[key] for h in history], marker='o', label=key)
     ax[0].set(xlabel='Iteration', ylabel='Validation PSNR (dB)'); ax[0].legend()
     ax[1].scatter([e['params']['log10_lr'] for e in evaluations], [e['psnr'] for e in evaluations],
-                   c=[e['iteration'] for e in evaluations], cmap='viridis')
-    ax[1].set(xlabel='log10 learning rate', ylabel='Validation PSNR (dB)')
+                   c=[e['iteration'] for e in evaluations], cmap='viridis', label='GWO')
+    ax[1].scatter([e['params']['log10_lr'] for e in random_evaluations],
+                   [e['psnr'] for e in random_evaluations], marker='x', color='black', alpha=.65, label='Random search')
+    ax[1].set(xlabel='log10 learning rate', ylabel='Validation PSNR (dB)'); ax[1].legend()
     fig.tight_layout(); fig.savefig(out / 'gwo_convergence.png', dpi=150); plt.close(fig)
 
     ids = split['test']
@@ -85,20 +87,30 @@ def main():
 
     baseline = {'lr': 1e-3, 'log10_lr': -3., 'lambda_edge': 0., 'lambda_tv': 0.}
     t = time.time()
-    def fitness(params):
-        _, result = train_one(cfg, bank, split, params, cfg.proxy_epochs, cfg.seed, degrade, grad, tracker, 'proxy')
+    def fitness(params, tag):
+        _, result = train_one(cfg, bank, split, params, cfg.proxy_epochs, cfg.seed, degrade, grad, tracker, tag)
         return -result['val_psnr'], result['val_psnr']
     tuner = GWO(cfg.bounds, cfg.num_wolves, cfg.max_iter, cfg.seed)
-    best, evaluations, history = tuner.run(fitness, cfg.output_dir / 'gwo_state.json', baseline)
+    best, evaluations, history = tuner.run(lambda p: fitness(p, 'proxy/gwo'), cfg.output_dir / 'gwo_state.json', baseline)
     timings['gwo_seconds'] = time.time() - t
+
+    t = time.time()
+    search_budget = cfg.num_wolves * cfg.max_iter
+    random_best, random_evaluations = random_search(
+        cfg.bounds, search_budget, cfg.seed + 1, cfg.output_dir / 'random_state.json',
+        lambda p: fitness(p, 'proxy/random'), baseline)
+    timings['random_search_seconds'] = time.time() - t
+    lr_only = {**best, 'lambda_edge': 0., 'lambda_tv': 0.}
 
     final = {}
     winners = {}
     selected_models = {}
     t = time.time()
-    for name, params in [('baseline', baseline), ('gwo', best)]:
+    configs = [('baseline', baseline), ('lr_only', lr_only), ('gwo', best)]
+    for name, params in configs:
         scores = []
-        for seed_index in range(cfg.final_seeds):
+        seed_count = 1 if name == 'lr_only' else cfg.final_seeds
+        for seed_index in range(seed_count):
             model, val = train_one(cfg, bank, split, params, cfg.final_epochs, cfg.seed + seed_index,
                                    degrade, grad, tracker, f'final/{name}/{seed_index}')
             result = evaluate(model, bank, split['test'], cfg, degrade)
@@ -111,30 +123,50 @@ def main():
     timings['final_training_seconds'] = time.time() - t
     torch.save(winners['model'].state_dict(), cfg.output_dir / 'best_gwo_sr.pt')
     selected_models['gwo'] = winners
-    save_plots(history, evaluations, [selected_models['baseline']['model'], winners['model']], bank, split, cfg, degrade, cfg.output_dir)
-    (cfg.output_dir / 'gwo_history.json').write_text(json.dumps({'evaluations': evaluations, 'history': history}, indent=2))
+    save_plots(history, evaluations, random_evaluations,
+               [selected_models['baseline']['model'], winners['model']], bank, split, cfg, degrade, cfg.output_dir)
+    (cfg.output_dir / 'gwo_history.json').write_text(json.dumps({
+        'gwo': {'evaluations': evaluations, 'history': history},
+        'random_search': {'evaluations': random_evaluations}}, indent=2))
 
     def mean_std(rows, group, metric):
         values = np.asarray([r[group][metric] for r in rows], dtype=float)
         return {'mean': float(values.mean()), 'std': float(values.std(ddof=1)) if len(values) > 1 else 0.}
+    gwo_proxy_scores = [e['psnr'] for e in evaluations if np.isfinite(e['psnr'])]
+    random_proxy_scores = [e['psnr'] for e in random_evaluations if np.isfinite(e['psnr'])]
+    if not gwo_proxy_scores or not random_proxy_scores:
+        raise RuntimeError('A search produced no finite validation PSNR scores.')
+    gwo_proxy_best, random_proxy_best = max(gwo_proxy_scores), max(random_proxy_scores)
     summary = {'gpu': torch.cuda.get_device_name(), 'torch_version': torch.__version__,
                'cuda_version': torch.version.cuda, 'cuda_ops': use_cuda, 'kernel_errors': errors,
                'kernel_benchmark': bench, 'h2d_bytes': split['info']['h2d_bytes'], 'per_batch_h2d_bytes': 0,
-               'data': split['info'], 'best_gwo_params': best, 'test': {
-                   'bicubic': mean_std(final['gwo'], 'bicubic', 'psnr'),
-                   'baseline_sr': mean_std(final['baseline'], 'sr', 'psnr'),
-                   'gwo_sr': mean_std(final['gwo'], 'sr', 'psnr'),
+               'data': split['info'], 'best_gwo_params': best, 'best_random_params': random_best,
+               'lr_only_params': lr_only, 'search_comparison': {
+                   'evaluation_budget_each': search_budget,
+                   'gwo_best_val_psnr': gwo_proxy_best,
+                   'random_best_val_psnr': random_proxy_best,
+                   'gwo_minus_random_val_psnr': gwo_proxy_best - random_proxy_best},
+               'final_seed_counts': {'baseline': cfg.final_seeds, 'lr_only': 1, 'gwo': cfg.final_seeds},
+               'test': {
+                   'bicubic_psnr': mean_std(final['gwo'], 'bicubic', 'psnr'),
+                   'baseline_psnr': mean_std(final['baseline'], 'sr', 'psnr'),
+                   'lr_only_psnr': mean_std(final['lr_only'], 'sr', 'psnr'),
+                   'gwo_psnr': mean_std(final['gwo'], 'sr', 'psnr'),
                    'bicubic_ssim': mean_std(final['gwo'], 'bicubic', 'ssim'),
                    'baseline_ssim': mean_std(final['baseline'], 'sr', 'ssim'),
+                   'lr_only_ssim': mean_std(final['lr_only'], 'sr', 'ssim'),
                    'gwo_ssim': mean_std(final['gwo'], 'sr', 'ssim')},
                'timings_seconds': {**timings, 'total': time.time() - started},
                'environment': {'python': platform.python_version(), 'scale': cfg.scale}}
     (cfg.output_dir / 'benchmark_summary.json').write_text(json.dumps(summary, indent=2))
     if tracker:
         tracker.log({'test/' + k: v['mean'] for k, v in summary['test'].items()})
+        tracker.log({'proxy_search/' + k: v for k, v in summary['search_comparison'].items()})
         artifact = wandb.Artifact('gwo-sr-results', type='results')
         for path in cfg.output_dir.iterdir():
-            if path.is_file() and path.suffix != '.json' or path.name in {'benchmark_summary.json', 'gwo_history.json'}:
+            if path.is_file() and path.suffix != '.json' or path.name in {
+                'benchmark_summary.json', 'gwo_history.json', 'gwo_state.json', 'random_state.json'
+            }:
                 artifact.add_file(str(path))
         tracker.log_artifact(artifact); tracker.finish()
     print(json.dumps(summary, indent=2))

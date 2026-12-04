@@ -58,3 +58,32 @@ class GWO:
             state_path.write_text(json.dumps(state, indent=2))
         best = min(state['evaluations'], key=lambda r: r['fitness'])
         return best['params'], state['evaluations'], state['history']
+
+
+def random_search(bounds, budget: int, seed: int, state_path: Path, fitness, anchor):
+    bounds = np.asarray(bounds, float)
+    if state_path.exists():
+        state = json.loads(state_path.read_text())
+        if state['budget'] != budget or state['seed'] != seed:
+            raise ValueError('Random-search checkpoint does not match this run configuration.')
+    else:
+        rng = np.random.default_rng(seed)
+        candidates = rng.random((budget, len(bounds)))
+        anchor_values = np.array([np.log10(anchor['lr']), anchor['lambda_edge'], anchor['lambda_tv']])
+        candidates[0] = (anchor_values - bounds[:, 0]) / (bounds[:, 1] - bounds[:, 0])
+        state = {'budget': budget, 'seed': seed, 'candidates': candidates.tolist(), 'evaluations': []}
+        state_path.write_text(json.dumps(state, indent=2))
+    for i in range(len(state['evaluations']), budget):
+        values = bounds[:, 0] + np.asarray(state['candidates'][i]) * (bounds[:, 1] - bounds[:, 0])
+        params = {'lr': float(10 ** values[0]), 'log10_lr': float(values[0]),
+                  'lambda_edge': float(values[1]), 'lambda_tv': float(values[2])}
+        try:
+            score, value = fitness(params)
+            if not np.isfinite(score) or not np.isfinite(value): score, value = 100., float('nan')
+        except Exception:
+            score, value = 100., float('nan')
+        state['evaluations'].append({'iteration': i // 6, 'wolf': i % 6, 'params': params,
+                                     'fitness': float(score), 'psnr': float(value)})
+        state_path.write_text(json.dumps(state, indent=2))
+    best = min(state['evaluations'], key=lambda r: r['fitness'])
+    return best['params'], state['evaluations']

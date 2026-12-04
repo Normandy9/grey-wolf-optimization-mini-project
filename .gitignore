@@ -3,4 +3,4 @@ __pycache__/
 outputs/
 wandb/
 cuda_build/
-GWO optimization.zip
+*.zip

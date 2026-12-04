@@ -2,7 +2,7 @@
 
 A PyTorch super-resolution mini project for 2× image reconstruction. It combines a residual CNN with a custom forward-only CUDA degradation kernel and Grey Wolf Optimization (GWO) for hyperparameter tuning. The pipeline supports DIV2K, source-image-level data splits, mixed-precision training, resumable search, GPU benchmarks, and Weights & Biases tracking.
 
-[View the W&B project workspace](https://forge.coreweave.com/wandb/dhananjay_formal/gwo-super-resolution/workspace?nw=nwuserdhananjaysharma202006)
+[W&B project workspace](https://forge.coreweave.com/wandb/dhananjay_formal/gwo-super-resolution/workspace?nw=nwuserdhananjaysharma202006) · [latest matched-split control run](https://wandb.ai/dhananjay_formal/gwo-super-resolution/runs/2p3q3os0)
 
 ## Project story
 
@@ -10,20 +10,22 @@ The idea began with a simple question: could the Grey Wolf Optimizer help tune a
 
 That approach still required many short training runs, so the project focused on keeping image work on the GPU. A patch bank is uploaded once, and custom CUDA kernels handle Gaussian blur/downsampling and gradient magnitude. The kernels are checked against PyTorch references and benchmarked rather than assumed to be faster. A bicubic-residual CNN then learns the difference between the degraded input and its high-resolution target.
 
-The final experiment compares the baseline and GWO-tuned model on the same source-image split and degradation pipeline. The result is a small, measurable gain—not a claim that GWO replaces gradient descent or that the model is state of the art. The project brings together metaheuristic search, super-resolution, CUDA programming, and careful measurement in a Kaggle-sized experiment.
+The final experiment compares baseline training, an LR-only ablation, and GWO-tuned training on the same source-image split and degradation pipeline. It also compares GWO with equal-budget random search. The project brings together metaheuristic search, super-resolution, CUDA programming, and careful measurement in a Kaggle-sized experiment.
 
 ## Results
 
-Full run on a Tesla T4 using DIV2K images: 4,096 patches from 293 source images. The pipeline split patches by source image into 3,270 training, 406 validation, and 420 test patches. Test metrics use the Y channel with a 2-pixel border shave.
+Full 2× run on a Tesla T4 using DIV2K images: 4,096 patches from 293 source images, split by source image into 3,276 training, 400 validation, and 420 test patches. Test metrics use the Y channel with a 2-pixel border shave. Baseline and GWO results are means and sample standard deviations across five final-training seeds; the LR-only control uses one seed.
 
-| Test metric | Bicubic | Baseline SR | GWO-tuned SR |
+| Test metric | Bicubic | Baseline SR (5 seeds) | LR-only (1 seed) | GWO-tuned SR (5 seeds) |
 |---|---:|---:|---:|
-| PSNR (dB) | 34.967 | 37.317 ± 0.044 | **37.782 ± 0.026** |
-| SSIM | 0.87892 | 0.92652 ± 0.00039 | **0.93080 ± 0.00026** |
+| PSNR (dB) | 33.712 | 36.656 ± 0.029 | 36.972 | **37.073 ± 0.085** |
+| SSIM | 0.89013 | 0.93795 ± 0.00036 | 0.94141 | **0.94229 ± 0.00083** |
 
-Across five final-training seeds, GWO improved PSNR by **0.465 dB** and SSIM by **0.00427** over the baseline. The same GWO-selected hyperparameters and source-image split were used for those five final seed runs; the 36-evaluation GWO search itself was run once. The selected configuration was learning rate `0.00280`, `lambda_edge=0.3497`, and `lambda_tv=0.00292`.
+With equal budgets of 36 four-epoch proxy evaluations, GWO's best validation PSNR was **36.761 dB**, compared with **36.657 dB** for uniform random search, a **0.105 dB** GWO advantage. The GWO and random-search winners had learning rates 0.00313 and 0.00253, respectively. The random-search winner was compared on validation only; it was not trained as a final test model.
 
-The five-seed final-comparison rerun took about 21 minutes on the T4 after reusing the completed GWO search checkpoint. These results describe this DIV2K source-image split and runtime; they are not a claim of state-of-the-art performance.
+On the held-out test split, GWO improved over baseline by **0.417 dB PSNR** and **0.00433 SSIM**. The LR-only control reached 36.972 dB PSNR and 0.94141 SSIM in its single seed, close to the GWO means. Since LR-only was run once, this result suggests the learning rate accounts for much of the gain but does not isolate the effect of the regularization weights reliably. GWO selected learning rate `0.00313`, `lambda_edge=0.4701`, and `lambda_tv=0.00813`.
+
+The matched-split rerun took about 34.9 minutes on the T4 and reused the saved random-search evaluations. Results describe this DIV2K split and runtime; they are not a claim of state-of-the-art performance.
 
 ## CUDA kernel validation and timing
 
@@ -31,10 +33,10 @@ Both kernels passed `torch.allclose(atol=1e-4)` against their PyTorch references
 
 | Kernel | Max absolute error | CUDA time | PyTorch reference | Speedup |
 |---|---:|---:|---:|---:|
-| Gaussian degradation + downsampling | 2.38 × 10⁻⁷ | 0.232 ms | 0.402 ms | 1.73× |
-| Gradient magnitude | 5.96 × 10⁻⁸ | 0.184 ms | 1.177 ms | 6.39× |
+| Gaussian degradation + downsampling | 2.38 × 10⁻⁷ | 0.254 ms | 0.433 ms | 1.71× |
+| Gradient magnitude | 5.96 × 10⁻⁸ | 0.199 ms | 1.144 ms | 5.76× |
 
-The timings are measurements from 100 iterations on a Tesla T4. Simple average pooling took 0.076 ms, but it is a cheaper, different degradation operation and does not replace the Gaussian kernel. Timing results can vary by device and runtime.
+The timings are averages over 100 timed iterations on a Tesla T4. Simple average pooling took 0.088 ms, but it is a cheaper, different degradation operation and does not replace the Gaussian kernel. Timing results can vary by device and runtime.
 
 ## Pipeline
 
@@ -42,7 +44,9 @@ The timings are measurements from 100 iterations on a Tesla T4. Simple average p
 - The CUDA extension implements Gaussian blur/downsampling and central-difference gradient magnitude. Both have PyTorch reference implementations and a fallback path if extension compilation fails.
 - Training uses AdamW, cosine learning-rate decay, FP16 automatic mixed precision, and gradient clipping.
 - GWO tunes learning rate, edge-loss weight, and TV-loss weight in normalized parameter space. The full search uses 6 wolves × 6 iterations (36 proxy evaluations), with four proxy-training epochs per evaluation.
+- Uniform random search uses the same 36-evaluation budget and proxy fitness; both methods save resumable checkpoints.
 - Final baseline and GWO models train for 25 epochs with five seeds by default. Metrics are evaluated on the held-out test split using the same LR degradation.
+- The LR-only ablation uses the GWO-selected learning rate with both regularization weights set to zero. It trains once to keep the control lightweight; treat it as indicative, not a five-seed result.
 
 ## Run on Kaggle
 
@@ -67,11 +71,12 @@ Run a smoke check first:
 !python main.py --quick
 ```
 
-Quick mode uses a small patch set, two wolves, two iterations, one proxy epoch, and three final epochs. Its metrics are only a pipeline check. Before a full run, remove the quick-mode checkpoint because it has a smaller GWO pack:
+Quick mode uses a small patch set, two wolves, two iterations, one proxy epoch, and three final epochs. Its metrics are only a pipeline check. Before a full run, remove both quick-mode checkpoints because they use smaller search budgets:
 
 ```python
 from pathlib import Path
 Path("/kaggle/working/outputs/gwo_state.json").unlink(missing_ok=True)
+Path("/kaggle/working/outputs/random_state.json").unlink(missing_ok=True)
 ```
 
 Then run the full experiment:
@@ -82,10 +87,10 @@ Then run the full experiment:
 
 The full run scans `/kaggle/input` for PNG/JPG images and falls back to a deterministic synthetic dataset if none are found. Check the console warning and `benchmark_summary.json` to confirm the data source is `real`. Use `--skip_cuda` to force the PyTorch reference kernels if CUDA compilation fails; training still requires a GPU.
 
-The GWO checkpoint is written after each evaluation to `/kaggle/working/outputs/gwo_state.json` so a full search can resume after interruption. Keep it when resuming the same full configuration. Outputs include:
+The GWO and random-search checkpoints are written after each evaluation to `/kaggle/working/outputs/gwo_state.json` and `random_state.json`. Keep both when resuming the same full configuration. Outputs include:
 
 - `benchmark_summary.json` — environment, kernel errors and timings, data split, hyperparameters, test metrics, and stage timings.
-- `gwo_convergence.png` and `gwo_history.json` — optimizer trajectory and evaluations.
+- `gwo_convergence.png` and `gwo_history.json` — GWO trajectory and evaluations, plus random-search candidates.
 - `visual_comparison.png` — LR, bicubic, baseline, GWO, and HR examples.
 - `best_gwo_sr.pt` — state dictionary for the best GWO seed.
 
