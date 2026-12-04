@@ -91,12 +91,13 @@ def main():
         _, result = train_one(cfg, bank, split, params, cfg.proxy_epochs, cfg.seed, degrade, grad, tracker, tag)
         return -result['val_psnr'], result['val_psnr']
     tuner = GWO(cfg.bounds, cfg.num_wolves, cfg.max_iter, cfg.seed)
-    best, evaluations, history = tuner.run(lambda p: fitness(p, 'proxy/gwo'), cfg.output_dir / 'gwo_state.json', baseline)
+    best, evaluations, history, gwo_checkpoint_reused = tuner.run(
+        lambda p: fitness(p, 'proxy/gwo'), cfg.output_dir / 'gwo_state.json', baseline)
     timings['gwo_seconds'] = time.time() - t
 
     t = time.time()
     search_budget = cfg.num_wolves * cfg.max_iter
-    random_best, random_evaluations = random_search(
+    random_best, random_evaluations, random_checkpoint_reused = random_search(
         cfg.bounds, search_budget, cfg.seed + 1, cfg.output_dir / 'random_state.json',
         lambda p: fitness(p, 'proxy/random'), baseline)
     timings['random_search_seconds'] = time.time() - t
@@ -106,11 +107,10 @@ def main():
     winners = {}
     selected_models = {}
     t = time.time()
-    configs = [('baseline', baseline), ('lr_only', lr_only), ('gwo', best)]
+    configs = [('baseline', baseline), ('lr_only', lr_only), ('random_search', random_best), ('gwo', best)]
     for name, params in configs:
         scores = []
-        seed_count = 1 if name == 'lr_only' else cfg.final_seeds
-        for seed_index in range(seed_count):
+        for seed_index in range(cfg.final_seeds):
             model, val = train_one(cfg, bank, split, params, cfg.final_epochs, cfg.seed + seed_index,
                                    degrade, grad, tracker, f'final/{name}/{seed_index}')
             result = evaluate(model, bank, split['test'], cfg, degrade)
@@ -143,18 +143,26 @@ def main():
                'data': split['info'], 'best_gwo_params': best, 'best_random_params': random_best,
                'lr_only_params': lr_only, 'search_comparison': {
                    'evaluation_budget_each': search_budget,
+                   'gwo_evaluations_completed': len(evaluations),
+                   'random_evaluations_completed': len(random_evaluations),
                    'gwo_best_val_psnr': gwo_proxy_best,
                    'random_best_val_psnr': random_proxy_best,
-                   'gwo_minus_random_val_psnr': gwo_proxy_best - random_proxy_best},
-               'final_seed_counts': {'baseline': cfg.final_seeds, 'lr_only': 1, 'gwo': cfg.final_seeds},
+                   'gwo_minus_random_val_psnr': gwo_proxy_best - random_proxy_best,
+                   'training_seed': cfg.seed, 'gwo_search_seed': cfg.seed, 'random_search_seed': cfg.seed + 1,
+                   'baseline_anchor_included': True, 'gwo_checkpoint_reused': gwo_checkpoint_reused,
+                   'random_checkpoint_reused': random_checkpoint_reused},
+               'final_seed_counts': {'baseline': cfg.final_seeds, 'lr_only': cfg.final_seeds,
+                                     'random_search': cfg.final_seeds, 'gwo': cfg.final_seeds},
                'test': {
                    'bicubic_psnr': mean_std(final['gwo'], 'bicubic', 'psnr'),
                    'baseline_psnr': mean_std(final['baseline'], 'sr', 'psnr'),
                    'lr_only_psnr': mean_std(final['lr_only'], 'sr', 'psnr'),
+                   'random_search_psnr': mean_std(final['random_search'], 'sr', 'psnr'),
                    'gwo_psnr': mean_std(final['gwo'], 'sr', 'psnr'),
                    'bicubic_ssim': mean_std(final['gwo'], 'bicubic', 'ssim'),
                    'baseline_ssim': mean_std(final['baseline'], 'sr', 'ssim'),
                    'lr_only_ssim': mean_std(final['lr_only'], 'sr', 'ssim'),
+                   'random_search_ssim': mean_std(final['random_search'], 'sr', 'ssim'),
                    'gwo_ssim': mean_std(final['gwo'], 'sr', 'ssim')},
                'timings_seconds': {**timings, 'total': time.time() - started},
                'environment': {'python': platform.python_version(), 'scale': cfg.scale}}

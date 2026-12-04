@@ -16,7 +16,8 @@ class GWO:
         return {'lr': float(10 ** v[0]), 'log10_lr': float(v[0]), 'lambda_edge': float(v[1]), 'lambda_tv': float(v[2])}
 
     def run(self, fitness, state_path: Path, anchor: dict[str, float]):
-        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        checkpoint_reused = state_path.exists()
+        state = json.loads(state_path.read_text()) if checkpoint_reused else {}
         if 'positions' not in state:
             pos = self.rng.random((self.wolves, 3))
             vals = np.array([np.log10(anchor['lr']), anchor['lambda_edge'], anchor['lambda_tv']])
@@ -57,12 +58,13 @@ class GWO:
             state['iteration'] = it + 1
             state_path.write_text(json.dumps(state, indent=2))
         best = min(state['evaluations'], key=lambda r: r['fitness'])
-        return best['params'], state['evaluations'], state['history']
+        return best['params'], state['evaluations'], state['history'], checkpoint_reused
 
 
 def random_search(bounds, budget: int, seed: int, state_path: Path, fitness, anchor):
     bounds = np.asarray(bounds, float)
-    if state_path.exists():
+    checkpoint_reused = state_path.exists()
+    if checkpoint_reused:
         state = json.loads(state_path.read_text())
         if state['budget'] != budget or state['seed'] != seed:
             raise ValueError('Random-search checkpoint does not match this run configuration.')
@@ -86,4 +88,4 @@ def random_search(bounds, budget: int, seed: int, state_path: Path, fitness, anc
                                      'fitness': float(score), 'psnr': float(value)})
         state_path.write_text(json.dumps(state, indent=2))
     best = min(state['evaluations'], key=lambda r: r['fitness'])
-    return best['params'], state['evaluations']
+    return best['params'], state['evaluations'], checkpoint_reused

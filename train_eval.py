@@ -25,6 +25,7 @@ def train_one(cfg: Config, bank: torch.Tensor, split: dict, params: dict[str, fl
     vhr = bank[val_ids].float().div_(255)
     with torch.no_grad(): vlr = degrade(vhr.contiguous(), cfg.scale, cfg.sigma_weight)
     epoch_stats = []
+    epoch_lrs = []
     for epoch in range(epochs):
         model.train()
         order = train_ids[torch.randperm(len(train_ids), device='cuda', generator=gen)]
@@ -42,6 +43,7 @@ def train_one(cfg: Config, bank: torch.Tensor, split: dict, params: dict[str, fl
             scaler.scale(loss).backward(); scaler.unscale_(opt)
             nn.utils.clip_grad_norm_(model.parameters(), 1.)
             scaler.step(opt); scaler.update(); losses.append(loss.detach())
+        epoch_lrs.append(opt.param_groups[0]['lr'])
         schedule.step()
         model.eval()
         with torch.no_grad(), torch.amp.autocast('cuda', dtype=torch.float16):
@@ -53,9 +55,9 @@ def train_one(cfg: Config, bank: torch.Tensor, split: dict, params: dict[str, fl
     # One final synchronization for the proxy result.
     result = torch.stack(epoch_stats).detach().cpu().tolist()
     if tracker:
-        for epoch, (loss, valp, vals) in enumerate(result, 1):
+        for epoch, ((loss, valp, vals), lr) in enumerate(zip(result, epoch_lrs), 1):
             tracker.log({f'{tag}/epoch': epoch, f'{tag}/loss': loss, f'{tag}/val_psnr': valp,
-                         f'{tag}/val_ssim': vals, f'{tag}/lr': params['lr']})
+                         f'{tag}/val_ssim': vals, f'{tag}/lr': lr})
     return model, {'val_psnr': result[-1][1], 'val_ssim': result[-1][2]}
 
 
