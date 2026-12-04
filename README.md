@@ -10,7 +10,7 @@ The idea began with a simple question: could the Grey Wolf Optimizer help tune a
 
 That approach still required many short training runs, so the project focused on keeping image work on the GPU. A patch bank is uploaded once, and custom CUDA kernels handle Gaussian blur/downsampling and gradient magnitude. The kernels are checked against PyTorch references and benchmarked rather than assumed to be faster. A bicubic-residual CNN then learns the difference between the degraded input and its high-resolution target.
 
-The final experiment compares baseline training, an LR-only ablation, and both GWO- and random-search-tuned training on the same source-image split and degradation pipeline. It brings together metaheuristic search, super-resolution, CUDA programming, and careful measurement in a Kaggle-sized experiment.
+The final experiment compares baseline training, an LR-only ablation, and both GWO- and random-search-tuned training on the same source-image split and degradation pipeline. The controls show that random search matched or slightly exceeded GWO on the final test set, despite GWO leading on this run’s proxy validation. The project brings together metaheuristic search, super-resolution, CUDA programming, and careful measurement in a Kaggle-sized experiment.
 
 ## Results
 
@@ -21,7 +21,7 @@ Full 2× run on a Tesla T4 using DIV2K images: 4,096 patches from 293 source ima
 | PSNR (dB) | 33.712 | 36.653 ± 0.059 | 36.907 ± 0.101 | **37.125 ± 0.034** | 37.076 ± 0.104 |
 | SSIM | 0.89013 | 0.93791 ± 0.00063 | 0.94075 ± 0.00099 | **0.94277 ± 0.00035** | 0.94227 ± 0.00091 |
 
-With equal budgets of 36 four-epoch proxy evaluations, GWO's best validation PSNR was **36.761 dB**, compared with **36.657 dB** for uniform random search, a **0.105 dB** difference in GWO's favor. The GWO and random-search winners had learning rates 0.00313 and 0.00253, respectively. This is one search per method, so it is not evidence that GWO generally outperforms random search. In the five-seed final test comparison, random search was ahead of GWO by 0.050 dB PSNR and 0.00049 SSIM.
+With equal budgets of 36 four-epoch proxy evaluations (about 700 seconds for the original GWO search), GWO's best validation PSNR was **36.761 dB**, compared with **36.657 dB** for uniform random search, a **0.105 dB** difference in GWO's favor. The GWO and random-search winners had learning rates 0.00313 and 0.00253, respectively. This is one search per method, so it is not evidence that GWO generally outperforms random search. In the five-seed final test comparison, random search was ahead of GWO by 0.050 dB PSNR and 0.00049 SSIM.
 
 On the held-out test split, GWO improved over baseline by **0.423 dB PSNR** and **0.00437 SSIM**. LR-only improved over baseline by 0.254 dB PSNR, while random search improved by 0.472 dB. GWO selected learning rate `0.00313`, `lambda_edge=0.4701`, and `lambda_tv=0.00813`; the LR-only control used the same learning rate with both loss weights set to zero. These results suggest learning rate explains part of the gain, while the final comparison does not establish that GWO is better than random search.
 
@@ -29,14 +29,14 @@ The rerun took about 41.1 minutes on the T4, including data setup, kernel build,
 
 ## CUDA kernel validation and timing
 
-Both kernels passed `torch.allclose(atol=1e-4)` against their PyTorch references:
+Both kernels passed `torch.allclose(atol=1e-4)` against the project’s PyTorch reference implementations. The max absolute errors were 2.4 × 10⁻⁷ for degradation and 6.0 × 10⁻⁸ for gradient magnitude.
 
-| Kernel | Max absolute error | CUDA time | PyTorch reference | Speedup |
-|---|---:|---:|---:|---:|
-| Gaussian degradation + downsampling | 2.38 × 10⁻⁷ | 0.267 ms | 0.382 ms | 1.43× |
-| Gradient magnitude | 5.96 × 10⁻⁸ | 0.207 ms | 1.170 ms | 5.66× |
+| Kernel | CUDA time range | PyTorch reference range | Speedup range |
+|---|---:|---:|---:|
+| Gaussian blur + downsample | 0.22–0.27 ms | 0.38–0.43 ms | 1.4–1.9× |
+| Gradient magnitude | 0.19–0.21 ms | 1.14–1.20 ms | 5.7–6.4× |
 
-The timings are averages over 100 timed iterations on a Tesla T4. Simple average pooling took 0.111 ms, but it is a cheaper, different degradation operation and does not replace the Gaussian kernel. Timing results can vary by device and runtime.
+Ranges summarize four benchmark runs on a Tesla T4, with 100 timed iterations per run and input batches of 64 × 3 × 128 × 128. The PyTorch comparisons use the project’s own compositions (padding plus depthwise convolution for degradation; shifted slices plus square root for gradient magnitude), not a tuned library implementation. The speedups partly reflect kernel fusion, and `torch.compile` was not evaluated. `avg_pool2d` took 0.08–0.11 ms, but it performs a cheaper, different operation. These kernel timings do not measure end-to-end training speed.
 
 ## Pipeline
 
